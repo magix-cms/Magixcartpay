@@ -7,6 +7,8 @@ use Magepattern\Component\Database\QueryBuilder;
 use App\Frontend\Db\BaseDb;
 use App\Frontend\Db\SettingDb;
 use Magepattern\Component\HTTP\Session;
+use App\Component\Routing\UrlTool;
+use Magepattern\Component\Tool\SmartyTool;
 
 class CartService extends BaseDb
 {
@@ -278,26 +280,34 @@ class CartService extends BaseDb
     /**
      * Récupère le panier complet pour l'affichage (Jointures avec le catalogue)
      */
-    public function getFullCartDetails(int $idLang): array
+    public function getFullCartDetails(int $idLang, string $isoLang = ''): array
     {
         $cart = $this->getCurrentCart();
         $idCart = (int)$cart['id_cart'];
 
+        if ($isoLang === '') {
+            $view = SmartyTool::getInstance('front');
+            $langVars = $view->getTemplateVars('current_lang');
+            $isoLang = strtolower((string)($langVars['iso_lang'] ?? 'fr'));
+        }
+
         $qb = new QueryBuilder();
         $qb->select([
             'ci.id_item', 'ci.quantity', 'ci.date_add',
-            'p.id_product', 'p.reference_p', 'p.price_p', 'p.price_promo_p', // <--- AJOUT DE price_promo_p
+            'p.id_product', 'p.reference_p', 'p.price_p', 'p.price_promo_p',
             'pc.name_p', 'pc.url_p',
+            'def_cat.id_cat AS default_id_cat',
+            'def_cat_c.url_cat AS default_url_cat',
             'i.name_img'
         ])
             ->from('mc_magixcartpay_cart_item', 'ci')
             ->join('mc_catalog_product', 'p', 'ci.id_product = p.id_product')
-            ->join('mc_catalog_product_content', 'pc', 'p.id_product = pc.id_product AND pc.id_lang = :id_lang')
+            ->join('mc_catalog_product_content', 'pc', 'p.id_product = pc.id_product AND pc.id_lang = ' . (int)$idLang)
+            ->leftJoin('mc_catalog', 'def_link', 'p.id_product = def_link.id_product AND def_link.default_c = 1')
+            ->leftJoin('mc_catalog_cat', 'def_cat', 'def_link.id_cat = def_cat.id_cat')
+            ->leftJoin('mc_catalog_cat_content', 'def_cat_c', 'def_cat.id_cat = def_cat_c.id_cat AND def_cat_c.id_lang = ' . (int)$idLang)
             ->leftJoin('mc_catalog_product_img', 'i', 'p.id_product = i.id_product AND i.default_img = 1')
-            ->where('ci.id_cart = :id_cart', [
-                'id_cart' => $idCart,
-                'id_lang' => $idLang
-            ])
+            ->where('ci.id_cart = :id_cart', ['id_cart' => $idCart])
             ->orderBy('ci.date_add', 'ASC');
 
         $rawItems = $this->executeAll($qb) ?: [];
@@ -310,6 +320,7 @@ class CartService extends BaseDb
             $taxRate = (float)$siteSettings['vat_rate']['value'];
         }
 
+        $urlTool = new UrlTool();
         $items = [];
         $totalHt = 0.0;
         $totalItemsCount = 0;
@@ -318,16 +329,11 @@ class CartService extends BaseDb
             // CORRECTION DE SÉCURITÉ : La quantité doit être d'au moins 1
             $qty = max(1, (int)$row['quantity']);
 
-            // --- NOUVELLE LOGIQUE DE PRIX ---
-            // CORRECTION DE SÉCURITÉ (P3) : On force le prix en absolu pour rejeter les montants négatifs
-            // Abs() garantit qu'une faille de manipulation BDD/Admin ne puisse pas générer un crédit en caisse
+            // CORRECTION DE SÉCURITÉ (P3) : Valeur absolue pour rejeter les montants négatifs
             $priceBaseHt = abs((float)$row['price_p']);
             $pricePromoHt = isset($row['price_promo_p']) ? abs((float)$row['price_promo_p']) : 0.0;
 
-            // Si la promo est active, c'est ce prix qui est utilisé
             $finalPriceHt = ($pricePromoHt > 0) ? $pricePromoHt : $priceBaseHt;
-
-            // Calcul du total de la ligne
             $lineTotalHt = $finalPriceHt * $qty;
 
             $totalHt += $lineTotalHt;
@@ -338,18 +344,32 @@ class CartService extends BaseDb
                 $imageUrl = '/upload/product/' . $row['id_product'] . '/s_' . $row['name_img'];
             }
 
+            // Construction de l'URL officielle via UrlTool du core
+            $urlParams = [
+                'type' => 'product',
+                'id'   => (int)$row['id_product'],
+                'url'  => (string)($row['url_p'] ?? ''),
+                'iso'  => $isoLang
+            ];
+
+            // On ne passe id_category et url_category que s'ils sont renseignés (évite /catalog/-/)
+            if (!empty($row['default_id_cat']) && !empty($row['default_url_cat'])) {
+                $urlParams['id_category']  = (int)$row['default_id_cat'];
+                $urlParams['url_category'] = (string)$row['default_url_cat'];
+            }
+
             $items[] = [
-                'id_item'      => $row['id_item'],
-                'id_product'   => $row['id_product'],
-                'reference'    => $row['reference_p'],
-                'name'         => $row['name_p'],
-                'url'          => $row['url_p'],
-                'image_url'    => $imageUrl,
-                'quantity'     => $qty,
-                'unit_price'   => $finalPriceHt, // <--- ON ASSIGNE LE BON PRIX ICI
-                'original_price'=> $priceBaseHt, // (Optionnel) Pour afficher l'ancien prix barré dans le template
-                'is_promo'     => ($pricePromoHt > 0), // (Optionnel) Pour un badge "Promo"
-                'total_price'  => $lineTotalHt
+                'id_item'        => $row['id_item'],
+                'id_product'     => $row['id_product'],
+                'reference'      => $row['reference_p'],
+                'name'           => $row['name_p'],
+                'url'            => $urlTool->buildUrl($urlParams),
+                'image_url'      => $imageUrl,
+                'quantity'       => $qty,
+                'unit_price'     => $finalPriceHt,
+                'original_price' => $priceBaseHt,
+                'is_promo'       => ($pricePromoHt > 0),
+                'total_price'    => $lineTotalHt
             ];
         }
 
@@ -357,12 +377,12 @@ class CartService extends BaseDb
         $totalTtc = $totalHt + $totalTax;
 
         return [
-            'cart_id'     => $idCart,
-            'session_id'  => $cart['session_id'],
-            'id_account'  => $cart['id_account'],
-            'date_upd'    => $cart['date_upd'],
-            'items'       => $items,
-            'summary'     => [
+            'cart_id'    => $idCart,
+            'session_id' => $cart['session_id'],
+            'id_account' => $cart['id_account'],
+            'date_upd'   => $cart['date_upd'],
+            'items'      => $items,
+            'summary'    => [
                 'items_count' => $totalItemsCount,
                 'tax_rate'    => $taxRate,
                 'total_ht'    => round($totalHt, 2),

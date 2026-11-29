@@ -25,6 +25,7 @@ class OrderService extends BaseDb
         $reference = $prefix . date('Ymd') . '-' . rand(1000, 9999);
 
         // --- CALCULS MATHÉMATIQUES GLOBAUX AVEC LA LIVRAISON ---
+        $shippingPriceHt = max(0.0, $shippingPriceHt);
         $taxRate = $fullCart['summary']['tax_rate'];
         $shippingTax = $shippingPriceHt * ($taxRate / 100);
         $finalTotalTax = $fullCart['summary']['total_tax'] + $shippingTax;
@@ -56,7 +57,6 @@ class OrderService extends BaseDb
 
         $idOrder = (int)$this->getLastInsertId();
 
-        // 3. Insertion des lignes de produits
         // 3. Insertion des lignes de produits
         foreach ($fullCart['items'] as $item) {
             $qbItem = new QueryBuilder();

@@ -61,6 +61,15 @@ class FrontendController extends BaseController
     }
 
     /**
+     * Récupère une chaîne traduite depuis les fichiers .conf avec fallback
+     */
+    private function trans(string $key, string $fallback = ''): string
+    {
+        $val = $this->view->getConfigVars($key);
+        return (is_string($val) && $val !== '') ? $val : $fallback;
+    }
+
+    /**
      * Action AJAX : Traite la validation de la commande, envoie les emails et protège via reCAPTCHA
      */
     private function processCheckout(): void
@@ -69,7 +78,7 @@ class FrontendController extends BaseController
 
         // 1. LE BOUCLIER HONEYPOT
         if (!empty($_POST['website_url'])) {
-            $this->jsonResponse(true, 'Opération validée avec succès.', ['type' => 'success']);
+            $this->jsonResponse(true, $this->trans('cartpay_msg_success', 'Opération validée avec succès.'), ['type' => 'success']);
         }
 
         // VÉRIFICATION SÉCURITÉ ESPACE MEMBRE
@@ -77,7 +86,7 @@ class FrontendController extends BaseController
         $idAccount = $this->sessionManager->get('id_account');
 
         if ($isAccountPluginActive && empty($idAccount)) {
-            $this->jsonResponse(false, 'Vous devez être connecté à votre compte pour valider cette demande.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_login_required', 'Vous devez être connecté à votre compte pour valider cette demande.'));
         }
 
         // 2. RÉCUPÉRATION DU PANIER & DÉTERMINATION DU TYPE (Devis ou Commande)
@@ -86,7 +95,7 @@ class FrontendController extends BaseController
         $fullCart = $cartService->getFullCartDetails($idLang);
 
         if (empty($fullCart['items'])) {
-            $this->jsonResponse(false, 'Votre panier est vide.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_empty_cart', 'Votre panier est vide.'));
         }
 
         $frontDb = new MagixcartpayFrontDb();
@@ -114,14 +123,15 @@ class FrontendController extends BaseController
 
         // 3. VÉRIFICATION DES MODULES EXTERNES (Paiement et Livraison)
         $paymentMethod = FormTool::simpleClean($_POST['payment_method'] ?? '');
-        $shippingMethod = FormTool::simpleClean($_POST['shipping_method'] ?? 'pickup'); // <-- NOUVEAU
-        $shippingPriceHt = (float)($_POST['shipping_price'] ?? 0.00);
+        $shippingMethod = FormTool::simpleClean($_POST['shipping_method'] ?? 'pickup');
+        // SÉCURITÉ (#P3) : Rejet des frais de port négatifs
+        $shippingPriceHt = max(0.0, (float)($_POST['shipping_price'] ?? 0.00));
 
         if ($typeDoc === 'order' && empty($paymentMethod)) {
-            $this->jsonResponse(false, 'Veuillez sélectionner un moyen de paiement.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_select_payment', 'Veuillez sélectionner un moyen de paiement.'));
         } elseif ($typeDoc === 'quotation') {
             $paymentMethod = 'quotation';
-            $shippingMethod = 'none'; // <-- NOUVEAU
+            $shippingMethod = 'none';
             $shippingPriceHt = 0.00;
         }
 
@@ -140,14 +150,14 @@ class FrontendController extends BaseController
         ];
 
         if (empty($address['firstname']) || empty($address['lastname']) || empty($address['email']) || empty($address['street'])) {
-            $this->jsonResponse(false, 'Veuillez remplir tous les champs obligatoires de l\'adresse de facturation.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_billing_required', 'Veuillez remplir tous les champs obligatoires de l\'adresse de facturation.'));
         }
 
         if (!StringTool::isMail((string)$address['email'])) {
-            $this->jsonResponse(false, 'L\'adresse e-mail renseignée est invalide.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_invalid_email', 'L\'adresse e-mail renseignée est invalide.'));
         }
 
-        // 4 Bis. VÉRIFICATION ADRESSE DE LIVRAISON (Optionnelle) <-- NOUVEAU
+        // 4 Bis. VÉRIFICATION ADRESSE DE LIVRAISON (Optionnelle)
         $shippingAddress = [];
         if (isset($_POST['different_shipping']) && $_POST['different_shipping'] == '1') {
             $shippingAddress = [
@@ -162,7 +172,7 @@ class FrontendController extends BaseController
 
             // Si la case est cochée, ces champs deviennent obligatoires
             if (empty($shippingAddress['firstname']) || empty($shippingAddress['lastname']) || empty($shippingAddress['street'])) {
-                $this->jsonResponse(false, 'Veuillez remplir tous les champs obligatoires de l\'adresse de livraison.');
+                $this->jsonResponse(false, $this->trans('cartpay_err_shipping_required', 'Veuillez remplir tous les champs obligatoires de l\'adresse de livraison.'));
             }
         }
 
@@ -174,85 +184,106 @@ class FrontendController extends BaseController
         }
 
         if (!$isHuman) {
-            $this->jsonResponse(false, 'La vérification de sécurité a échoué. Veuillez réessayer.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_recaptcha', 'La vérification de sécurité a échoué. Veuillez réessayer.'));
         }
 
         // 6. TRANSFORMATION EN COMMANDE / DEVIS
         $orderService = new OrderService();
 
-        // <-- NOUVEAU : On passe $shippingMethod et $shippingAddress au Service !
         $reference = $orderService->convertCartToOrder($idLang, $address, $paymentMethod, $typeDoc, $shippingPriceHt, $shippingMethod, $shippingAddress);
 
         if ($reference) {
-            $this->sendOrderEmails($reference, $address, $fullCart, $config, $typeDoc, $paymentMethod);
+            // Synchronisation des totaux avec la livraison pour les emails
+            $taxRate = (float)($fullCart['summary']['tax_rate'] ?? 21.0);
+            $shippingTax = $shippingPriceHt * ($taxRate / 100);
+            $fullCart['summary']['total_shipping_ht'] = round($shippingPriceHt, 2);
+            $fullCart['summary']['total_tax'] = round($fullCart['summary']['total_tax'] + $shippingTax, 2);
+            $fullCart['summary']['total_ttc'] = round($fullCart['summary']['total_ht'] + $shippingPriceHt + $fullCart['summary']['total_tax'], 2);
+
+            if (!empty($shippingAddress) && empty($shippingAddress['phone'])) {
+                $shippingAddress['phone'] = $address['phone'] ?? '';
+            }
+
+            $this->sendOrderEmails($reference, $address, $fullCart, $config, $typeDoc, $paymentMethod, $shippingAddress);
 
             $baseUrl = rtrim((string)$this->view->getTemplateVars('site_url'), '/');
             $iso = strtolower($this->currentLang['iso_lang'] ?? 'fr');
             $successUrl = $baseUrl . '/' . $iso . '/magixcartpay/view?success=' . $reference;
 
-            $this->jsonResponse(true, 'Opération validée avec succès.', ['redirect' => $successUrl]);
+            $this->jsonResponse(true, $this->trans('cartpay_msg_success', 'Opération validée avec succès.'), ['redirect' => $successUrl]);
         } else {
-            $this->jsonResponse(false, 'Une erreur est survenue.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_generic', 'Une erreur est survenue.'));
         }
     }
 
-    private function sendOrderEmails(string $reference, array $address, array $cartData, array $config, string $typeDoc, string $paymentMethod): void{
-        {
-            $isSmtp = isset($this->siteSettings['smtp_enabled']['value']) && $this->siteSettings['smtp_enabled']['value'] == '1';
-            $type = $isSmtp ? 'smtp' : 'mail';
+    private function sendOrderEmails(string $reference, array $address, array $cartData, array $config, string $typeDoc, string $paymentMethod, array $shippingAddress = []): void
+    {
+        $isSmtp = isset($this->siteSettings['smtp_enabled']['value']) && $this->siteSettings['smtp_enabled']['value'] == '1';
+        $type = $isSmtp ? 'smtp' : 'mail';
 
-            $options = [
-                'setHost'       => $this->siteSettings['set_host']['value'] ?? '',
-                'setPort'       => (int)($this->siteSettings['set_port']['value'] ?? 25),
-                'setEncryption' => $this->siteSettings['set_encryption']['value'] ?? '',
-                'setUsername'   => $this->siteSettings['set_username']['value'] ?? '',
-                'setPassword'   => $this->siteSettings['set_password']['value'] ?? '',
-            ];
+        $options = [
+            'setHost'       => $this->siteSettings['set_host']['value'] ?? '',
+            'setPort'       => (int)($this->siteSettings['set_port']['value'] ?? 25),
+            'setEncryption' => $this->siteSettings['set_encryption']['value'] ?? '',
+            'setUsername'   => $this->siteSettings['set_username']['value'] ?? '',
+            'setPassword'   => $this->siteSettings['set_password']['value'] ?? '',
+        ];
 
-            $mailer = new MailTool($type, $options);
+        $mailer = new MailTool($type, $options);
 
-            $emailData = [
-                'reference'      => $reference,
-                'address'        => $address,
-                'cart'           => $cartData,
-                'type_doc'       => $typeDoc,
-                'config'         => $config,
-                'payment_method' => $paymentMethod // <-- NOUVEAU
-            ];
+        $emailData = [
+            'reference'       => $reference,
+            'address'         => $address,
+            'shippingAddress' => $shippingAddress,
+            'cart'            => $cartData,
+            'type_doc'        => $typeDoc,
+            'config'          => $config,
+            'payment_method'  => $paymentMethod
+        ];
 
-            $fullName = trim($address['firstname'] . ' ' . $address['lastname']);
-            $senderEmail = !empty($config['email_sender']) ? $config['email_sender'] : ($this->siteSettings['mail_sender']['value'] ?? 'noreply@votresite.com');
-            $contactEmail = !empty($config['email_contact']) ? $config['email_contact'] : $senderEmail;
+        $fullName = trim($address['firstname'] . ' ' . $address['lastname']);
+        $senderEmail = !empty($config['email_sender']) ? $config['email_sender'] : ($this->siteSettings['mail_sender']['value'] ?? 'noreply@votresite.com');
+        $contactEmail = !empty($config['email_contact']) ? $config['email_contact'] : $senderEmail;
 
-            $subjectPrefix = ($typeDoc === 'order') ? 'Confirmation de votre commande' : 'Confirmation de votre demande de devis';
-            $clientSubject = $subjectPrefix . ' - ' . $reference;
-            $adminSubject  = 'Nouvelle ' . ($typeDoc === 'order' ? 'commande' : 'demande de devis') . ' : ' . $reference;
+        $subjectPrefix = ($typeDoc === 'order')
+            ? $this->trans('cartpay_mail_subject_order', 'Confirmation de votre commande')
+            : $this->trans('cartpay_mail_subject_quotation', 'Confirmation de votre demande de devis');
 
-            try {
-                $mailer->sendTemplate(
-                    'front',
-                    'emails/order_confirmation.tpl',
-                    $emailData,
-                    $clientSubject,
-                    'Service Commercial <' . $senderEmail . '>',
-                    [$address['email'] => $fullName],
-                    [],
-                    $senderEmail
-                );
+        $adminPrefix = ($typeDoc === 'order')
+            ? $this->trans('cartpay_admin_mail_subject_order', 'Nouvelle commande')
+            : $this->trans('cartpay_admin_mail_subject_quotation', 'Nouvelle demande de devis');
 
-                $mailer->sendTemplate(
-                    'front',
-                    'emails/order_admin_notification.tpl',
-                    $emailData,
-                    $adminSubject,
-                    'Site Web <' . $senderEmail . '>',
-                    [$contactEmail => 'Administrateur'],
-                    [],
-                    $senderEmail
-                );
-            } catch (\Throwable $e) {
-                $this->logger->log("Erreur SMTP ({$reference}) : " . $e->getMessage(), "error");
-            }
+        $clientSubject = $subjectPrefix . ' - ' . $reference;
+        $adminSubject  = $adminPrefix . ' : ' . $reference;
+
+        $salesLabel = $this->trans('cartpay_mail_sender_sales', 'Service Commercial');
+        $webLabel   = $this->trans('cartpay_mail_sender_web', 'Site Web');
+        $adminLabel = $this->trans('cartpay_mail_recipient_admin', 'Administrateur');
+
+        try {
+            $mailer->sendTemplate(
+                'front',
+                'emails/order_confirmation.tpl',
+                $emailData,
+                $clientSubject,
+                $salesLabel . ' <' . $senderEmail . '>',
+                [$address['email'] => $fullName],
+                [],
+                $senderEmail
+            );
+
+            $mailer->sendTemplate(
+                'front',
+                'emails/order_admin_notification.tpl',
+                $emailData,
+                $adminSubject,
+                $webLabel . ' <' . $senderEmail . '>',
+                [$contactEmail => $adminLabel],
+                [],
+                $senderEmail
+            );
+        } catch (\Throwable $e) {
+            $this->logger->log("Erreur SMTP ({$reference}) : " . $e->getMessage(), "error");
         }
     }
 
@@ -264,14 +295,14 @@ class FrontendController extends BaseController
         $quantity = Request::isPost('quantity') ? (int)$_POST['quantity'] : 1;
 
         if ($idProduct <= 0 || $quantity <= 0) {
-            $this->jsonResponse(false, 'Produit ou quantité invalide.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_invalid_product_qty', 'Produit ou quantité invalide.'));
         }
 
         $cartService = new CartService();
         if ($cartService->addItem($idProduct, $quantity)) {
-            $this->jsonResponse(true, 'Produit ajouté au panier.');
+            $this->jsonResponse(true, $this->trans('cartpay_msg_product_added', 'Produit ajouté au panier.'));
         } else {
-            $this->jsonResponse(false, 'Erreur lors de l\'ajout.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_add_failed', 'Erreur lors de l\'ajout.'));
         }
     }
 
@@ -283,14 +314,14 @@ class FrontendController extends BaseController
         $quantity = Request::isPost('quantity') ? (int)$_POST['quantity'] : 1;
 
         if ($idItem <= 0 || $quantity <= 0) {
-            $this->jsonResponse(false, 'Données invalides.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_invalid_data', 'Données invalides.'));
         }
 
         $cartService = new CartService();
         if ($cartService->updateItemQuantity($idItem, $quantity)) {
-            $this->jsonResponse(true, 'Quantité mise à jour.', ['reload' => true]);
+            $this->jsonResponse(true, $this->trans('cartpay_msg_qty_updated', 'Quantité mise à jour.'), ['reload' => true]);
         } else {
-            $this->jsonResponse(false, 'Erreur de mise à jour.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_update_failed', 'Erreur de mise à jour.'));
         }
     }
 
@@ -301,21 +332,21 @@ class FrontendController extends BaseController
         $idItem = Request::isPost('id_item') ? (int)$_POST['id_item'] : 0;
 
         if ($idItem <= 0) {
-            $this->jsonResponse(false, 'ID invalide.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_invalid_id', 'ID invalide.'));
         }
 
         $cartService = new CartService();
         if ($cartService->removeItem($idItem)) {
-            $this->jsonResponse(true, 'Article retiré.', ['reload' => true]);
+            $this->jsonResponse(true, $this->trans('cartpay_msg_item_removed', 'Article retiré.'), ['reload' => true]);
         } else {
-            $this->jsonResponse(false, 'Erreur de suppression.');
+            $this->jsonResponse(false, $this->trans('cartpay_err_remove_failed', 'Erreur de suppression.'));
         }
     }
 
     private function viewCart(): void
     {
         if (isset($_GET['success'])) {
-            $this->view->assign('seo_title', 'Demande validée');
+            $this->view->assign('seo_title', $this->trans('cartpay_seo_validated', 'Demande validée'));
             $this->view->display('success.tpl');
             return;
         }
@@ -370,8 +401,9 @@ class FrontendController extends BaseController
             'cart'           => $fullCart,
             'cart_type_doc'  => $typeDoc,
             'accountProfile' => $accountProfile,
-            'seo_title'      => ($typeDoc === 'quotation') ? 'Demande de devis' : 'Mon Panier',
-            // ---> AJOUT : On passe la config complète à Smarty pour lire 'bank_wire'
+            'seo_title'      => ($typeDoc === 'quotation')
+                ? $this->trans('cartpay_quotation_request', 'Demande de devis')
+                : $this->trans('cartpay_my_cart', 'Mon Panier'),
             'cart_config'    => $config
         ]);
 
@@ -431,7 +463,7 @@ class FrontendController extends BaseController
         $db = new \Plugins\Magixcartpay\db\MagixcartpayFrontDb();
         $this->view->assign([
             'orders'    => $db->getOrdersByAccount((int)$idAccount),
-            'seo_title' => 'Mes commandes'
+            'seo_title' => $this->trans('cartpay_my_orders', 'Mes commandes')
         ]);
 
         $this->view->display('history.tpl');
@@ -459,7 +491,7 @@ class FrontendController extends BaseController
 
         $this->view->assign([
             'order'     => $order,
-            'seo_title' => 'Détail de la commande ' . $order['reference']
+            'seo_title' => $this->trans('cartpay_order_detail_title', 'Détail de la commande') . ' ' . $order['reference']
         ]);
 
         $this->view->display('order_detail.tpl');
