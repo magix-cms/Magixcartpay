@@ -18,7 +18,7 @@
         <div class="col-md-4">
             <div class="row g-4">
                 {* Adresse de facturation *}
-                <div class="{if !empty($order.shipping_address)}col-12{else}col-12{/if}">
+                <div class="col-12">
                     <div class="card shadow-sm border-0 h-100">
                         <div class="card-header bg-white py-3">
                             <h6 class="m-0 fw-bold text-primary"><i class="bi bi-person-lines-fill me-2"></i> Client & Facturation</h6>
@@ -51,28 +51,28 @@
 
                 {* Adresse de livraison (affichée uniquement si elle existe en base de données) *}
                 {if !empty($order.shipping_address)}
-                <div class="col-12">
-                    <div class="card shadow-sm border-0 h-100 border-start border-4 border-success">
-                        <div class="card-header bg-white py-3">
-                            <h6 class="m-0 fw-bold text-success"><i class="bi bi-truck me-2"></i> Adresse de livraison</h6>
-                        </div>
-                        <div class="card-body">
-                            {if !empty($order.shipping_address.company)}
-                                <div class="fw-bold">{$order.shipping_address.company}</div>
-                                <hr class="my-2 text-muted">
-                            {/if}
+                    <div class="col-12">
+                        <div class="card shadow-sm border-0 h-100 border-start border-4 border-success">
+                            <div class="card-header bg-white py-3">
+                                <h6 class="m-0 fw-bold text-success"><i class="bi bi-truck me-2"></i> Adresse de livraison</h6>
+                            </div>
+                            <div class="card-body">
+                                {if !empty($order.shipping_address.company)}
+                                    <div class="fw-bold">{$order.shipping_address.company}</div>
+                                    <hr class="my-2 text-muted">
+                                {/if}
 
-                            <div class="fw-bold text-dark">{$order.shipping_address.firstname} {$order.shipping_address.lastname}</div>
+                                <div class="fw-bold text-dark">{$order.shipping_address.firstname} {$order.shipping_address.lastname}</div>
 
-                            <div class="bg-light p-3 rounded text-dark small mt-3">
-                                <i class="bi bi-geo-alt-fill text-muted me-1"></i> <strong>Adresse :</strong><br>
-                                {$order.shipping_address.street}<br>
-                                {$order.shipping_address.postcode} {$order.shipping_address.city}<br>
-                                {$order.shipping_address.country}
+                                <div class="bg-light p-3 rounded text-dark small mt-3">
+                                    <i class="bi bi-geo-alt-fill text-muted me-1"></i> <strong>Adresse :</strong><br>
+                                    {$order.shipping_address.street}<br>
+                                    {$order.shipping_address.postcode} {$order.shipping_address.city}<br>
+                                    {$order.shipping_address.country}
+                                </div>
                             </div>
                         </div>
                     </div>
-                </div>
                 {/if}
             </div>
         </div>
@@ -121,6 +121,68 @@
                         </div>
                     </div>
 
+                    {* Conversion d'un devis en commande *}
+                    {if $order.type_doc == 'quotation'}
+                        {if $order.total_ttc > 0}
+                        <form action="index.php?controller=Magixcartpay&action=convert_to_order" method="post" class="validate_form bg-warning-subtle p-3 rounded border border-warning mb-3">
+                            <input type="hidden" name="hashtoken" value="{$hashtoken}">
+                            <input type="hidden" name="id_order" value="{$order.id_order}">
+
+                            <div class="fw-bold mb-2 text-dark">
+                                <i class="bi bi-arrow-repeat me-1"></i> Convertir ce devis en commande
+                            </div>
+
+                            <div class="row g-2">
+                                <div class="col-md-4">
+                                    <label class="form-label small text-muted mb-1" for="convert_payment_method">Moyen de paiement</label>
+                                    <select id="convert_payment_method" name="payment_method" class="form-select form-select-sm">
+                                        <option value="bank_wire">Virement bancaire</option>
+                                        <option value="stripe">Stripe</option>
+                                        <option value="manual">Paiement manuel / sur place</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label small text-muted mb-1" for="convert_shipping_method">Livraison / retrait</label>
+                                    <select id="convert_shipping_method" name="shipping_method" class="form-select form-select-sm">
+                                        <option value="pickup">Retrait en magasin</option>
+                                        <option value="none">Aucune (numérique)</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label small text-muted mb-1" for="convert_target_status">Statut après conversion</label>
+                                    <select id="convert_target_status" name="target_status" class="form-select form-select-sm">
+                                        <option value="pending" selected>En attente de paiement</option>
+                                        <option value="paid">Payée et confirmée</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3">
+                                <div class="flex-grow-1">
+                                    <div class="form-check mb-0" id="convert_send_email_wrapper">
+                                        <input class="form-check-input" type="checkbox" id="convert_send_email" name="send_email" value="1">
+                                        <label class="form-check-label small text-dark" for="convert_send_email">
+                                            Envoyer l'e-mail d'instructions de paiement au client
+                                        </label>
+                                    </div>
+                                    <div class="small text-success fw-medium d-none" id="convert_paid_info">
+                                        <i class="bi bi-file-earmark-check me-1"></i>La confirmation en statut <strong>Payée</strong> déclenche automatiquement les addons (ex. facture PDF) sans renvoyer d'instructions de virement.
+                                    </div>
+                                </div>
+
+                                <button class="btn btn-warning btn-sm fw-bold text-dark px-3" type="submit">
+                                    <i class="bi bi-check2-circle me-1"></i> Convertir
+                                </button>
+                            </div>
+                        </form>
+                        {else}
+                            <div class="alert alert-secondary small mb-3">
+                                <i class="bi bi-slash-circle me-1"></i>
+                                Conversion en commande désactivée : le montant total de ce devis est de <strong>0,00 €</strong>.
+                            </div>
+                        {/if}
+                    {/if}
+
                     <hr class="text-muted opacity-25">
 
                     {* Formulaire Ajax de changement de statut *}
@@ -134,6 +196,7 @@
                             <select name="status" class="form-select">
                                 <option value="pending" {if $order.status == 'pending'}selected{/if}>En attente de paiement</option>
                                 <option value="paid" {if $order.status == 'paid'}selected{/if}>Paiement validé (Payée)</option>
+                                <option value="failed" {if $order.status == 'failed'}selected{/if}>Paiement échoué</option>
                                 <option value="shipped" {if $order.status == 'shipped'}selected{/if}>Commande Expédiée</option>
                                 <option value="canceled" {if $order.status == 'canceled'}selected{/if}>Commande Annulée</option>
                             </select>
@@ -167,7 +230,6 @@
                     {foreach from=$order.items item=item}
                         <tr>
                             <td class="px-4 font-monospace text-muted small">{$item.product_reference|default:'---'}</td>
-                            {* --- CORRECTION : Un seul <td> pour le Produit et la Réf --- *}
                             <td>
                                 <div class="fw-bold">
                                     {$item.product_name}
@@ -223,8 +285,30 @@
 {block name="javascripts" append}
     <script src="templates/js/MagixFormTools.min.js?v={$smarty.now}"></script>
     <script>
+        {literal}
         document.addEventListener('DOMContentLoaded', function() {
             new MagixFormTools();
+
+            const statusSelect = document.getElementById('convert_target_status');
+            const emailWrapper = document.getElementById('convert_send_email_wrapper');
+            const emailCheckbox = document.getElementById('convert_send_email');
+            const paidInfo = document.getElementById('convert_paid_info');
+
+            if (statusSelect && emailWrapper && emailCheckbox && paidInfo) {
+                const syncConversionOptions = function() {
+                    const isPaid = statusSelect.value === 'paid';
+                    emailWrapper.classList.toggle('d-none', isPaid);
+                    paidInfo.classList.toggle('d-none', !isPaid);
+                    emailCheckbox.disabled = isPaid;
+                    if (isPaid) {
+                        emailCheckbox.checked = false;
+                    }
+                };
+
+                statusSelect.addEventListener('change', syncConversionOptions);
+                syncConversionOptions();
+            }
         });
+        {/literal}
     </script>
 {/block}

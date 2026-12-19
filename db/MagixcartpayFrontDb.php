@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace Plugins\Magixcartpay\db;
 
 use App\Frontend\Db\BaseDb;
+use App\Component\Hook\HookManager;
 use Magepattern\Component\Database\QueryBuilder;
 
 class MagixcartpayFrontDb extends BaseDb
@@ -45,7 +46,7 @@ class MagixcartpayFrontDb extends BaseDb
     }
 
     /**
-     * Récupère le détail complet d'une commande passée (Lignes + Adresse)
+     * Récupère le détail complet d'une commande passée (Lignes + Adresses)
      */
     public function getOrderDetails(int $idOrder, ?int $idAccount = null): array
     {
@@ -75,7 +76,7 @@ class MagixcartpayFrontDb extends BaseDb
             ->where('id_order = :id AND type_address = "billing"', ['id' => $idOrder])->limit(1);
         $order['billing_address'] = $this->executeRow($qbAddress) ?: [];
 
-        // Adresse de livraison (NOUVEAU)
+        // Adresse de livraison
         $qbShipping = new QueryBuilder();
         $qbShipping->select('*')->from('mc_magixcartpay_order_address')
             ->where('id_order = :id AND type_address = "shipping"', ['id' => $idOrder])->limit(1);
@@ -85,12 +86,10 @@ class MagixcartpayFrontDb extends BaseDb
     }
 
     /**
-     * Tente de récupérer les informations de l'utilisateur s'il est connecté via Magixaccount
-     * Cela permet de pré-remplir le formulaire de commande
+     * Récupère les informations du profil client via Magixaccount (pré-remplissage)
      */
     public function getAccountProfile(int $idAccount): array
     {
-        // Nous vérifions si la table mc_account existe (au cas où le plugin Magixaccount ne serait pas installé)
         try {
             $qb = new QueryBuilder();
             $qb->select('a.email, a.firstname, a.lastname, p.company, p.phone')
@@ -100,11 +99,11 @@ class MagixcartpayFrontDb extends BaseDb
                 ->limit(1);
 
             return $this->executeRow($qb) ?: [];
-        } catch (\Exception $e) {
-            // Le plugin Magixaccount n'est probablement pas installé, on retourne un tableau vide
+        } catch (\Throwable $e) {
             return [];
         }
     }
+
     /**
      * Vérifie si un client a acheté un produit spécifique et si la commande est payée.
      */
@@ -122,43 +121,19 @@ class MagixcartpayFrontDb extends BaseDb
 
         $result = $this->executeRow($qb);
 
-        // Renvoie true si on trouve au moins une ligne, sinon false
         return !empty($result);
     }
+
     /**
-     * Met à jour le statut d'une commande (Appelé par les modules de paiement externes comme MagixStripe)
-     *
-     * @param string $orderRef La référence unique de la commande
-     * @param string $status Le nouveau statut (ex: 'paid', 'canceled')
-     * @param string $paymentMethod Le nom de la passerelle utilisée (ex: 'Stripe')
-     * @return bool
-     */
-    /**
-     * Met à jour le statut d'une commande (Appelé par les modules de paiement externes comme MagixStripe)
-     *
-     * @param string $orderRef La référence unique de la commande
-     * @param string $status Le nouveau statut (ex: 'paid', 'canceled')
-     * @param string $paymentMethod Le nom de la passerelle utilisée (ex: 'Stripe')
-     * @return bool
-     */
-    /**
-     * Met à jour le statut d'une commande (Appelé par les modules de paiement externes comme MagixStripe)
-     *
-     * @param string $orderRef La référence unique de la commande
-     * @param string $status Le nouveau statut (ex: 'paid', 'canceled')
-     * @param string $paymentMethod Le nom de la passerelle utilisée (ex: 'Stripe')
-     * @return bool
-     */
-    /**
-     * Met à jour le statut d'une commande
-     */
-    /**
-     * Met à jour le statut d'une commande (Appelé par les modules de paiement externes comme MagixStripe)
+     * Met à jour le statut d'une commande (appelé par les passerelles externes comme MagixStripe)
      */
     public function updateOrderStatus(string $orderRef, string $status, string $paymentMethod = ''): bool
     {
         $qb = new QueryBuilder();
-        $dataToUpdate = ['status' => $status];
+        $dataToUpdate = [
+            'status'   => $status,
+            'date_upd' => date('Y-m-d H:i:s')
+        ];
 
         if ($paymentMethod !== '') {
             $dataToUpdate['payment_method'] = $paymentMethod;
@@ -169,9 +144,8 @@ class MagixcartpayFrontDb extends BaseDb
 
         $result = $this->executeUpdate($qb) !== false;
 
-        // Si la mise à jour en base a réussi, on déclenche le "Filter" d'action
         if ($result) {
-            \App\Component\Hook\HookManager::triggerFilter('actionOrderStatusUpdated', true, [
+            HookManager::triggerFilter('actionOrderStatusUpdated', true, [
                 'order_ref'      => $orderRef,
                 'status'         => $status,
                 'payment_method' => $paymentMethod
@@ -180,6 +154,7 @@ class MagixcartpayFrontDb extends BaseDb
 
         return $result;
     }
+
     /**
      * Récupère la liste des plugins actifs qui ciblent Magixcartpay (Addons de paiement/livraison)
      */
@@ -202,6 +177,7 @@ class MagixcartpayFrontDb extends BaseDb
 
         return $activeAddons;
     }
+
     /**
      * Récupère une commande via sa référence unique (utilisé par les modules de paiement)
      */

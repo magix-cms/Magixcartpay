@@ -52,14 +52,21 @@ class Boot
             return '';
         });
 
-        $view = \Magepattern\Component\Tool\SmartyTool::getInstance('front');
-        $view->registerPlugin('function', 'has_purchased', function(array $params, $smarty) {
-            $class = '\Plugins\Magixcartpay\src\FrontendController';
-            if (class_exists($class)) {
-                return $class::smartyHasPurchased($params, $smarty);
+        // Enregistrement sécurisé de la fonction Smarty {has_purchased} (évite un doublon Smarty 5)
+        try {
+            $view = \Magepattern\Component\Tool\SmartyTool::getInstance('front');
+            if (!isset($view->registered_plugins['function']['has_purchased'])) {
+                $view->registerPlugin('function', 'has_purchased', function(array $params, $smarty) {
+                    $class = '\Plugins\Magixcartpay\src\FrontendController';
+                    if (class_exists($class)) {
+                        return $class::smartyHasPurchased($params, $smarty);
+                    }
+                    return false;
+                });
             }
-            return false;
-        });
+        } catch (\Throwable $e) {
+            // Ignoré si appelé dans un contexte sans instance Smarty front
+        }
     }
 
     public function hookDisplayCartWidget(): string

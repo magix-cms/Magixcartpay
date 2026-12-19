@@ -9,6 +9,26 @@ use App\Frontend\Db\BaseDb;
 class OrderService extends BaseDb
 {
     /**
+     * Génère une référence unique garantie libre en base de données
+     */
+    private function generateUniqueReference(string $typeDoc): string
+    {
+        $prefix = $typeDoc === 'quotation' ? 'DEV-' : 'ORD-';
+
+        do {
+            $reference = $prefix . date('Ymd') . '-' . random_int(1000, 9999);
+            $qbCheck = new QueryBuilder();
+            $qbCheck->select('id_order')
+                ->from('mc_magixcartpay_order')
+                ->where('reference = :ref', ['ref' => $reference])
+                ->limit(1);
+            $exists = $this->executeRow($qbCheck);
+        } while (!empty($exists));
+
+        return $reference;
+    }
+
+    /**
      * Transforme un panier en Commande ou Devis (Snapshot immuable)
      */
     public function convertCartToOrder(int $idLang, array $address, string $paymentMethod, string $typeDoc = 'order', float $shippingPriceHt = 0.00, string $shippingMethod = 'pickup', array $shippingAddress = []): string|false
@@ -20,9 +40,8 @@ class OrderService extends BaseDb
             return false;
         }
 
-        // 1. Génération d'une référence unique (ex: ORD-20261009-4582)
-        $prefix = $typeDoc === 'quotation' ? 'DEV-' : 'ORD-';
-        $reference = $prefix . date('Ymd') . '-' . rand(1000, 9999);
+        // 1. Génération d'une référence unique (ex: ORD-20261219-4582)
+        $reference = $this->generateUniqueReference($typeDoc);
 
         // --- CALCULS MATHÉMATIQUES GLOBAUX AVEC LA LIVRAISON ---
         $shippingPriceHt = max(0.0, $shippingPriceHt);
@@ -67,7 +86,7 @@ class OrderService extends BaseDb
                 'product_name'      => $item['name'],
                 'quantity'          => $item['quantity'],
                 'unit_price_ht'     => $item['unit_price'],
-                'is_promo'          => !empty($item['is_promo']) ? 1 : 0, // <--- AJOUT DE LA PROMO ICI
+                'is_promo'          => !empty($item['is_promo']) ? 1 : 0,
                 'tax_rate'          => $taxRate,
                 'total_ttc'         => round($item['total_price'] * (1 + ($taxRate / 100)), 2)
             ];
@@ -104,7 +123,7 @@ class OrderService extends BaseDb
                 'vat_number'   => null,
                 'firstname'    => $shippingAddress['firstname'],
                 'lastname'     => $shippingAddress['lastname'],
-                'email'        => $address['email'], // On garde l'email du client
+                'email'        => $address['email'],
                 'phone'        => $address['phone'] ?? null,
                 'street'       => $shippingAddress['street'],
                 'postcode'     => $shippingAddress['postcode'],
