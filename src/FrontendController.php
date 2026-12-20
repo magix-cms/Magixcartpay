@@ -210,7 +210,18 @@ class FrontendController extends BaseController
             $iso = strtolower($this->currentLang['iso_lang'] ?? 'fr');
             $successUrl = $baseUrl . '/' . $iso . '/magixcartpay/view?success=' . $reference;
 
-            $this->jsonResponse(true, $this->trans('cartpay_msg_success', 'Opération validée avec succès.'), ['redirect' => $successUrl]);
+            // Permet aux passerelles de paiement (ex. Magixstripe) de rediriger le client vers leur page de paiement
+            $this->initPluginsAddons();
+            $redirectUrl = \App\Component\Hook\HookManager::triggerFilter('filterCartpayCheckoutRedirect', $successUrl, [
+                'reference'      => $reference,
+                'type_doc'       => $typeDoc,
+                'payment_method' => $paymentMethod,
+                'base_url'       => $baseUrl,
+                'iso'            => $iso
+            ]);
+
+            $this->jsonResponse(true, $this->trans('cartpay_msg_success', 'Opération validée avec succès.'), ['redirect' => $redirectUrl]);
+
         } else {
             $this->jsonResponse(false, $this->trans('cartpay_err_generic', 'Une erreur est survenue.'));
         }
