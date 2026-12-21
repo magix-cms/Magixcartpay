@@ -29,9 +29,10 @@ class CartService extends BaseDb
     }
 
     /**
-     * Récupère le panier actif courant et gère la véritable fusion lors de la connexion
+     * Récupère le panier actif courant et gère la fusion lors de la connexion.
+     * Ne crée un panier en base que si $createIfMissing = true (appelé uniquement par addItem).
      */
-    public function getCurrentCart(): array
+    public function getCurrentCart(bool $createIfMissing = false): ?array
     {
         $sessionCartId = (int)$this->sessionManager->get('cart_id');
 
@@ -55,10 +56,8 @@ class CartService extends BaseDb
             // 3. Logique de fusion (Cart Merge)
             if ($savedCart && $anonCart) {
                 if ((int)$savedCart['id_cart'] !== (int)$anonCart['id_cart']) {
-                    // On bascule les articles vers le compte
                     $this->mergeCartItems((int)$anonCart['id_cart'], (int)$savedCart['id_cart']);
 
-                    // On supprime le panier anonyme devenu inutile
                     $qbDel = new QueryBuilder();
                     $qbDel->delete('mc_magixcartpay_cart')->where('id_cart = :id', ['id' => $anonCart['id_cart']]);
                     $this->executeDelete($qbDel);
@@ -67,13 +66,11 @@ class CartService extends BaseDb
                 return $savedCart;
 
             } elseif (!$savedCart && $anonCart) {
-                // Aucun ancien panier, on lie simplement le panier anonyme au compte
                 $this->linkCartToAccount((int)$anonCart['id_cart'], $this->idAccount);
                 $anonCart['id_account'] = $this->idAccount;
                 return $anonCart;
 
             } elseif ($savedCart && !$anonCart) {
-                // Seulement un panier sauvegardé
                 $this->sessionManager->set('cart_id', (int)$savedCart['id_cart']);
                 return $savedCart;
             }
@@ -84,26 +81,34 @@ class CartService extends BaseDb
                 $qb->select('*')->from('mc_magixcartpay_cart')
                     ->where('id_cart = :id AND id_account IS NULL', ['id' => $sessionCartId]);
                 $cart = $this->executeRow($qb);
-                if ($cart) return $cart;
+                if ($cart) {
+                    return $cart;
+                }
             }
 
             // Fallback de sécurité via session PHP native
-            $qbFall = new QueryBuilder();
-            $qbFall->select('*')->from('mc_magixcartpay_cart')
-                ->where('session_id = :sess AND id_account IS NULL', ['sess' => $this->sessionId])
-                ->orderBy('date_upd', 'DESC')->limit(1);
-            $cartFall = $this->executeRow($qbFall);
+            if ($this->sessionId !== '') {
+                $qbFall = new QueryBuilder();
+                $qbFall->select('*')->from('mc_magixcartpay_cart')
+                    ->where('session_id = :sess AND id_account IS NULL', ['sess' => $this->sessionId])
+                    ->orderBy('date_upd', 'DESC')->limit(1);
+                $cartFall = $this->executeRow($qbFall);
 
-            if ($cartFall) {
-                $this->sessionManager->set('cart_id', (int)$cartFall['id_cart']);
-                return $cartFall;
+                if ($cartFall) {
+                    $this->sessionManager->set('cart_id', (int)$cartFall['id_cart']);
+                    return $cartFall;
+                }
             }
         }
 
-        // 5. Aucun panier trouvé nulle part : on en crée un tout neuf
+        // 5. En lecture seule, aucun INSERT en base (évite les paniers fantômes des robots/visiteurs)
+        if (!$createIfMissing) {
+            return null;
+        }
+
         $idCart = $this->createCart();
         $this->sessionManager->set('cart_id', $idCart);
-        return $this->getCartById($idCart);
+        return $this->getCartById($idCart) ?: null;
     }
 
     /**
@@ -119,13 +124,12 @@ class CartService extends BaseDb
             $qbCheck = new QueryBuilder();
             $qbCheck->select('*')->from('mc_magixcartpay_cart_item')
                 ->where('id_cart = :id_cart AND id_product = :id_product', [
-                    'id_cart' => $toCartId,
+                    'id_cart'    => $toCartId,
                     'id_product' => $item['id_product']
                 ]);
             $existing = $this->executeRow($qbCheck);
 
             if ($existing) {
-                // Le produit existe déjà dans l'ancien panier : on additionne les quantités
                 $newQty = (int)$existing['quantity'] + (int)$item['quantity'];
 
                 $qbUpd = new QueryBuilder();
@@ -133,12 +137,10 @@ class CartService extends BaseDb
                     ->where('id_item = :id', ['id' => $existing['id_item']]);
                 $this->executeUpdate($qbUpd);
 
-                // On efface la ligne du panier temporaire puisqu'elle a été fusionnée
                 $qbDel = new QueryBuilder();
                 $qbDel->delete('mc_magixcartpay_cart_item')->where('id_item = :id', ['id' => $item['id_item']]);
                 $this->executeDelete($qbDel);
             } else {
-                // Le produit n'y est pas : on le déplace simplement vers le panier final
                 $qbUpd = new QueryBuilder();
                 $qbUpd->update('mc_magixcartpay_cart_item', ['id_cart' => $toCartId])
                     ->where('id_item = :id', ['id' => $item['id_item']]);
@@ -151,6 +153,11 @@ class CartService extends BaseDb
 
     private function createCart(): int
     {
+        // Nettoyage automatique léger (1 % des créations) des paniers fantômes (> 24 h) et anonymes (> 30 j)
+        if (random_int(1, 100) === 1) {
+            $this->purgeExpiredCarts(24, 30);
+        }
+
         $qb = new QueryBuilder();
         $data = [
             'session_id' => $this->sessionId,
@@ -161,6 +168,32 @@ class CartService extends BaseDb
         $qb->insert('mc_magixcartpay_cart', $data);
         $this->executeInsert($qb);
         return (int)$this->getLastInsertId();
+    }
+
+    /**
+     * Purge silencieuse (best-effort) des paniers fantômes vides et anonymes expirés
+     */
+    private function purgeExpiredCarts(int $emptyHours = 24, int $anonDays = 30): void
+    {
+        try {
+            $emptyCutoff = date('Y-m-d H:i:s', strtotime("-{$emptyHours} hours"));
+            $anonCutoff  = date('Y-m-d H:i:s', strtotime("-{$anonDays} days"));
+
+            $qbGhost = new QueryBuilder();
+            $qbGhost->delete('mc_magixcartpay_cart')
+                ->where(
+                    'date_upd < :cutoff AND NOT EXISTS (SELECT 1 FROM mc_magixcartpay_cart_item ci WHERE ci.id_cart = mc_magixcartpay_cart.id_cart)',
+                    ['cutoff' => $emptyCutoff]
+                );
+            $this->executeDelete($qbGhost);
+
+            $qbAnon = new QueryBuilder();
+            $qbAnon->delete('mc_magixcartpay_cart')
+                ->where('id_account IS NULL AND date_upd < :cutoff', ['cutoff' => $anonCutoff]);
+            $this->executeDelete($qbAnon);
+        } catch (\Throwable $e) {
+            // Ne bloque jamais la création du panier courant
+        }
     }
 
     private function linkCartToAccount(int $idCart, int $idAccount): void
@@ -174,20 +207,21 @@ class CartService extends BaseDb
     }
 
     /**
-     * Ajoute un produit au panier
+     * Ajoute un produit au panier (seule méthode autorisée à créer une ligne mc_magixcartpay_cart)
      */
     public function addItem(int $idProduct, int $quantity = 1): bool
     {
         if ($quantity <= 0) return false;
 
-        $cart = $this->getCurrentCart();
+        $cart = $this->getCurrentCart(true);
+        if (empty($cart['id_cart'])) return false;
         $idCart = (int)$cart['id_cart'];
 
         $qb = new QueryBuilder();
         $qb->select('*')
             ->from('mc_magixcartpay_cart_item')
             ->where('id_cart = :id_cart AND id_product = :id_product', [
-                'id_cart' => $idCart,
+                'id_cart'    => $idCart,
                 'id_product' => $idProduct
             ]);
 
@@ -219,7 +253,8 @@ class CartService extends BaseDb
      */
     public function updateItemQuantity(int $idItem, int $quantity): bool
     {
-        $cart = $this->getCurrentCart();
+        $cart = $this->getCurrentCart(false);
+        if (empty($cart['id_cart'])) return false;
         $idCart = (int)$cart['id_cart'];
 
         if ($quantity <= 0) {
@@ -245,7 +280,8 @@ class CartService extends BaseDb
      */
     public function removeItem(int $idItem): bool
     {
-        $cart = $this->getCurrentCart();
+        $cart = $this->getCurrentCart(false);
+        if (empty($cart['id_cart'])) return false;
         $idCart = (int)$cart['id_cart'];
 
         $qb = new QueryBuilder();
@@ -282,7 +318,24 @@ class CartService extends BaseDb
      */
     public function getFullCartDetails(int $idLang, string $isoLang = ''): array
     {
-        $cart = $this->getCurrentCart();
+        $cart = $this->getCurrentCart(false);
+        if (empty($cart['id_cart'])) {
+            return [
+                'cart_id'    => 0,
+                'session_id' => $this->sessionId,
+                'id_account' => $this->idAccount,
+                'date_upd'   => null,
+                'items'      => [],
+                'summary'    => [
+                    'items_count' => 0,
+                    'tax_rate'    => 21.00,
+                    'total_ht'    => 0.0,
+                    'total_tax'   => 0.0,
+                    'total_ttc'   => 0.0
+                ]
+            ];
+        }
+
         $idCart = (int)$cart['id_cart'];
 
         if ($isoLang === '') {

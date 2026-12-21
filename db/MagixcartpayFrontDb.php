@@ -11,6 +11,7 @@ namespace Plugins\Magixcartpay\db;
 use App\Frontend\Db\BaseDb;
 use App\Component\Hook\HookManager;
 use Magepattern\Component\Database\QueryBuilder;
+use App\Component\Routing\UrlTool;
 
 class MagixcartpayFrontDb extends BaseDb
 {
@@ -190,5 +191,99 @@ class MagixcartpayFrontDb extends BaseDb
             ->limit(1);
 
         return $this->executeRow($qb);
+    }
+    /**
+     * Récupère en une seule requête la liste unique des produits achetés (commandes payées)
+     * avec leur URL complète (UrlTool) et leur miniature par défaut.
+     */
+    public function getPurchasedProductsByAccount(
+        int $idAccount,
+        int $idLang,
+        string $isoLang = 'fr',
+        string $baseUrl = ''
+    ): array {
+        $qb = new QueryBuilder();
+        $qb->select([
+            'oi.id_product',
+            'oi.product_reference',
+            'oi.product_name',
+            'o.reference AS order_reference',
+            'o.date_add AS purchase_date',
+            'p.id_product AS catalog_id_product',
+            'pc.name_p',
+            'pc.url_p',
+            'def_cat.id_cat AS default_id_cat',
+            'def_cat_c.url_cat AS default_url_cat',
+            'img.name_img'
+        ])
+            ->from('mc_magixcartpay_order', 'o')
+            ->join('mc_magixcartpay_order_item', 'oi', 'o.id_order = oi.id_order')
+            ->leftJoin('mc_catalog_product', 'p', 'oi.id_product = p.id_product')
+            ->leftJoin('mc_catalog_product_content', 'pc', 'p.id_product = pc.id_product AND pc.id_lang = ' . (int)$idLang)
+            ->leftJoin('mc_catalog', 'def_link', 'p.id_product = def_link.id_product AND def_link.default_c = 1')
+            ->leftJoin('mc_catalog_cat', 'def_cat', 'def_link.id_cat = def_cat.id_cat')
+            ->leftJoin('mc_catalog_cat_content', 'def_cat_c', 'def_cat.id_cat = def_cat_c.id_cat AND def_cat_c.id_lang = ' . (int)$idLang)
+            ->leftJoin('mc_catalog_product_img', 'img', 'p.id_product = img.id_product AND img.default_img = 1')
+            ->where('o.id_account = :id_account AND o.status = :status', [
+                'id_account' => $idAccount,
+                'status'     => 'paid'
+            ])
+            ->orderBy('o.date_add', 'DESC');
+
+        $rows = $this->executeAll($qb) ?: [];
+        if (empty($rows)) {
+            return [];
+        }
+
+        $urlTool = new UrlTool();
+        $iso = strtolower($isoLang !== '' ? $isoLang : 'fr');
+        $cleanBaseUrl = rtrim($baseUrl, '/');
+        $products = [];
+
+        foreach ($rows as $row) {
+            $idProduct = (int)($row['id_product'] ?? 0);
+            if ($idProduct <= 0 || isset($products[$idProduct])) {
+                continue;
+            }
+
+            // URL complète via UrlTool uniquement si le produit existe encore dans le catalogue
+            $productUrl = '';
+            if (!empty($row['catalog_id_product']) && !empty($row['url_p'])) {
+                $urlParams = [
+                    'type' => 'product',
+                    'id'   => $idProduct,
+                    'url'  => (string)$row['url_p'],
+                    'iso'  => $iso
+                ];
+
+                if (!empty($row['default_id_cat']) && !empty($row['default_url_cat'])) {
+                    $urlParams['id_category']  = (int)$row['default_id_cat'];
+                    $urlParams['url_category'] = (string)$row['default_url_cat'];
+                }
+
+                $builtUrl = (string)$urlTool->buildUrl($urlParams);
+                if ($builtUrl !== '' && $cleanBaseUrl !== '' && !preg_match('#^https?://#i', $builtUrl)) {
+                    $builtUrl = $cleanBaseUrl . '/' . ltrim($builtUrl, '/');
+                }
+                $productUrl = $builtUrl;
+            }
+
+            // Miniature produit identique à CartService::getFullCartDetails()
+            $imageUrl = !empty($row['name_img'])
+                ? '/upload/product/' . $idProduct . '/s_' . $row['name_img']
+                : null;
+
+            $products[$idProduct] = [
+                'id_product'      => $idProduct,
+                'reference'       => (string)($row['product_reference'] ?? ''),
+                'name'            => (string)(!empty($row['name_p']) ? $row['name_p'] : ($row['product_name'] ?? ('Produit #' . $idProduct))),
+                'order_reference' => (string)($row['order_reference'] ?? ''),
+                'purchase_date'   => (string)($row['purchase_date'] ?? ''),
+                'url'             => $productUrl,
+                'img'             => $imageUrl
+            ];
+        }
+
+        return array_values($products);
     }
 }

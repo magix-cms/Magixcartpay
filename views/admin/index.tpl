@@ -9,7 +9,9 @@
         </h1>
         <div>
             <form action="index.php?controller=Magixcartpay&action=clean_carts" method="post" class="validate_form d-inline me-2">
-                <button type="submit" class="btn btn-warning text-dark" onclick="return confirm('Nettoyer les paniers abandonnés de plus de 7 jours ?');">
+                <input type="hidden" name="hashtoken" value="{$hashtoken|default:''}">
+                <input type="hidden" name="clean_mode" value="recommended">
+                <button type="submit" class="btn btn-warning text-dark" onclick="return confirm('Purger les paniers fantômes vides (> 24 h) et les paniers anonymes abandonnés (> 30 jours) ?');">
                     <i class="bi bi-trash me-1"></i> Nettoyer les paniers
                 </button>
             </form>
@@ -35,4 +37,12 @@
             }
         </div>
     </div>
+{/block}
+{block name="javascripts" append}
+    <script src="templates/js/MagixFormTools.min.js?v={$smarty.now}"></script>
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            new MagixFormTools();
+        });
+    </script>
 {/block}

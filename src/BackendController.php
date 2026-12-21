@@ -26,7 +26,7 @@ class BackendController extends BaseController
             $action = 'edit';
         }
 
-        if ($action === 'clean_carts') {
+        if ($action === 'clean_carts' && Request::isMethod('POST')) {
             $this->processCleanCarts();
             return;
         }
@@ -174,8 +174,9 @@ class BackendController extends BaseController
     {
         $db = new MagixcartpayDb();
         $this->view->assign([
-            'config'    => $db->getConfig(),
-            'hashtoken' => $this->session->getToken()
+            'config'     => $db->getConfig(),
+            'cart_stats' => $db->getCartMaintenanceStats(24, 30),
+            'hashtoken'  => $this->session->getToken()
         ]);
         $this->view->display('config.tpl');
     }
@@ -525,8 +526,32 @@ class BackendController extends BaseController
     private function processCleanCarts(): void
     {
         if (ob_get_length()) ob_clean();
+
+        $token = $_POST['hashtoken'] ?? '';
+        if (!$this->session->validateToken($token)) {
+            $this->jsonResponse(false, 'Session expirée.');
+        }
+
+        $mode = in_array($_POST['clean_mode'] ?? '', ['ghost_only', 'recommended'], true)
+            ? (string)$_POST['clean_mode']
+            : 'recommended';
+
         $db = new MagixcartpayDb();
-        $deletedCount = $db->cleanAbandonedCarts(7);
-        $this->jsonResponse(true, "Nettoyage terminé : {$deletedCount} panier(s) abandonné(s) supprimé(s).", ['type' => 'success']);
+        $res = $db->cleanAbandonedCarts(24, 30, $mode);
+
+        if ($res['total_deleted'] === 0) {
+            $this->jsonResponse(true, 'Aucun panier à nettoyer pour le moment.', ['type' => 'update']);
+        }
+
+        $msg = "Nettoyage terminé : {$res['ghost_deleted']} panier(s) fantôme(s) vide(s) (> 24 h)";
+        if ($mode === 'recommended') {
+            $msg .= " et {$res['anon_deleted']} panier(s) anonyme(s) abandonné(s) (> 30 j)";
+        }
+        $msg .= ' supprimé(s).';
+
+        $this->jsonResponse(true, $msg, [
+            'type'   => 'update',
+            'reload' => true
+        ]);
     }
 }

@@ -93,6 +93,52 @@
             </div>
         </div>
     </form>
+    {* --- MAINTENANCE DES PANIERS --- *}
+    <div class="card mt-4 shadow-sm border-0 border-start border-warning border-4">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+            <h6 class="m-0 fw-bold text-dark">
+                <i class="bi bi-broom text-warning me-2"></i> Maintenance des paniers
+            </h6>
+            <span class="badge bg-light text-dark border">
+                Total en base : {$cart_stats.total|default:0}
+            </span>
+        </div>
+        <div class="card-body">
+            <div class="row g-3 align-items-center">
+                <div class="col-md-4">
+                    <div class="p-3 bg-light rounded border text-center">
+                        <div class="small text-muted">Paniers fantômes vides (&gt; 24 h)</div>
+                        <div class="fs-4 fw-bold text-warning">{$cart_stats.ghost_24h|default:0}</div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="p-3 bg-light rounded border text-center">
+                        <div class="small text-muted">Paniers anonymes abandonnés (&gt; 30 j)</div>
+                        <div class="fs-4 fw-bold text-secondary">{$cart_stats.anon_30d|default:0}</div>
+                    </div>
+                </div>
+                <div class="col-md-4 d-grid gap-2">
+                    <form action="index.php?controller=Magixcartpay&action=clean_carts" method="post" class="validate_form">
+                        <input type="hidden" name="hashtoken" value="{$hashtoken|default:''}">
+                        <input type="hidden" name="clean_mode" value="ghost_only">
+                        <button type="submit" class="btn btn-outline-warning text-dark w-100 fw-bold" onclick="return confirm('Supprimer uniquement les paniers fantômes vides de plus de 24 h ?');">
+                            <i class="bi bi-eraser me-1"></i> Nettoyer les paniers fantômes
+                        </button>
+                    </form>
+                    <form action="index.php?controller=Magixcartpay&action=clean_carts" method="post" class="validate_form">
+                        <input type="hidden" name="hashtoken" value="{$hashtoken|default:''}">
+                        <input type="hidden" name="clean_mode" value="recommended">
+                        <button type="submit" class="btn btn-warning text-dark w-100 fw-bold" onclick="return confirm('Purger les paniers fantômes (> 24 h) et les paniers anonymes abandonnés (> 30 jours) ?');">
+                            <i class="bi bi-trash me-1"></i> Purge recommandée (fantômes + &gt; 30 j)
+                        </button>
+                    </form>
+                </div>
+            </div>
+            <p class="small text-muted mt-3 mb-0">
+                Les paniers contenant des articles associés à un compte client connecté ne sont jamais supprimés par cette opération.
+            </p>
+        </div>
+    </div>
 {/block}
 
 {block name="javascripts" append}

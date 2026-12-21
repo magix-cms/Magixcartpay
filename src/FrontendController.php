@@ -53,6 +53,9 @@ class FrontendController extends BaseController
             case 'order_detail':
                 $this->viewOrderDetail();
                 break;
+            case 'purchased_products':
+                $this->viewPurchasedProducts();
+                break;
             case 'view':
             default:
                 $this->viewCart();
@@ -508,17 +511,46 @@ class FrontendController extends BaseController
         $this->view->display('order_detail.tpl');
     }
 
+    private function viewPurchasedProducts(): void
+    {
+        $idAccount = (int)$this->sessionManager->get('id_account');
+        if ($idAccount <= 0) {
+            $baseUrl = rtrim((string)$this->view->getTemplateVars('site_url'), '/');
+            header('Location: ' . $baseUrl . '/');
+            exit;
+        }
+
+        $idLang  = (int)($this->currentLang['id_lang'] ?? 1);
+        $iso     = strtolower((string)($this->currentLang['iso_lang'] ?? 'fr'));
+        $baseUrl = rtrim((string)$this->view->getTemplateVars('site_url'), '/');
+
+        $db = new MagixcartpayFrontDb();
+
+        $this->view->caching = 0;
+        $this->view->assign([
+            'purchased_products' => $db->getPurchasedProductsByAccount($idAccount, $idLang, $iso, $baseUrl),
+            'seo_title'          => $this->trans('cartpay_my_purchased_products', 'Mes produits achetés')
+        ]);
+
+        $this->view->display('purchased_products.tpl');
+    }
+
+
     public static function hookAccountProfileMenu(array $params = []): string
     {
         $idAccount = (int)($params['id_account'] ?? 0);
         if ($idAccount <= 0) return '';
 
-        $view = \Magepattern\Component\Tool\SmartyTool::getInstance('front');
-        $baseUrl = rtrim((string)$view->getTemplateVars('site_url'), '/');
+        $view     = SmartyTool::getInstance('front');
+        $baseUrl  = rtrim((string)$view->getTemplateVars('site_url'), '/');
         $langVars = $view->getTemplateVars('current_lang');
-        $iso = strtolower($langVars['iso_lang'] ?? 'fr');
+        $iso      = strtolower((string)($langVars['iso_lang'] ?? 'fr'));
 
-        $view->assign('history_url', $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=history');
+        $view->caching = 0;
+        $view->assign([
+            'history_url'   => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=history',
+            'purchased_url' => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=purchased_products'
+        ]);
 
         return $view->fetch(ROOT_DIR . 'plugins/Magixcartpay/views/front/hooks/account_menu.tpl');
     }
@@ -528,19 +560,24 @@ class FrontendController extends BaseController
         $idAccount = (int)($params['id_account'] ?? 0);
         if ($idAccount <= 0) return '';
 
-        $db = new MagixcartpayFrontDb();
-        $orders = $db->getOrdersByAccount($idAccount);
-        $recentOrders = array_slice($orders, 0, 5);
-
-        $view = \Magepattern\Component\Tool\SmartyTool::getInstance('front');
-        $baseUrl = rtrim((string)$view->getTemplateVars('site_url'), '/');
+        $view     = SmartyTool::getInstance('front');
+        $baseUrl  = rtrim((string)$view->getTemplateVars('site_url'), '/');
         $langVars = $view->getTemplateVars('current_lang');
-        $iso = strtolower($langVars['iso_lang'] ?? 'fr');
+        $idLang   = (int)($langVars['id_lang'] ?? 1);
+        $iso      = strtolower((string)($langVars['iso_lang'] ?? 'fr'));
 
+        $db           = new MagixcartpayFrontDb();
+        $orders       = $db->getOrdersByAccount($idAccount);
+        $recentOrders = array_slice($orders, 0, 5);
+        $purchased    = $db->getPurchasedProductsByAccount($idAccount, $idLang, $iso, $baseUrl);
+
+        $view->caching = 0;
         $view->assign([
-            'recent_orders' => $recentOrders,
-            'history_url'   => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=history',
-            'detail_url'    => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=order_detail'
+            'recent_orders'      => $recentOrders,
+            'purchased_products' => $purchased,
+            'history_url'        => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=history',
+            'purchased_url'      => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=purchased_products',
+            'detail_url'         => $baseUrl . '/' . $iso . '/?controller=Magixcartpay&action=order_detail'
         ]);
 
         return $view->fetch(ROOT_DIR . 'plugins/Magixcartpay/views/front/hooks/account_content.tpl');

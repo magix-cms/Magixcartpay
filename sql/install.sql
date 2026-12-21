@@ -57,8 +57,7 @@ CREATE TABLE IF NOT EXISTS `mc_magixcartpay_order` (
     `currency` VARCHAR(3) NOT NULL DEFAULT 'EUR',
     `date_add` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `date_upd` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    INDEX (`reference`),
-    INDEX (`id_account`)
+    KEY `idx_account_status_date` (`id_account`, `status`, `date_add`)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ========================================================
@@ -75,8 +74,10 @@ CREATE TABLE IF NOT EXISTS `mc_magixcartpay_order_item` (
     `is_promo` TINYINT(1) UNSIGNED NOT NULL DEFAULT '0',
     `tax_rate` DECIMAL(5,2) NOT NULL,
     `total_ttc` DECIMAL(12,2) NOT NULL,
+    KEY `idx_order_product` (`id_order`, `id_product`),
     CONSTRAINT `fk_magixcartpay_order_item` FOREIGN KEY (`id_order`) REFERENCES `mc_magixcartpay_order`(`id_order`) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 
 -- ========================================================
 -- 5. ADRESSES DE COMMANDE (Snapshot)

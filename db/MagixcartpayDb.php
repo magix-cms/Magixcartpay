@@ -265,29 +265,105 @@ class MagixcartpayDb extends BaseDb
     }
 
     /**
-     * Supprime les paniers non validés de plus de X jours
+     * Retourne les compteurs de maintenance de la table mc_magixcartpay_cart
+     *
+     * @return array{total: int, ghost_24h: int, anon_30d: int}
      */
-    public function cleanAbandonedCarts(int $days = 7): int
+    public function getCartMaintenanceStats(int $emptyHours = 24, int $anonDays = 30): array
     {
-        $dateLimit = date('Y-m-d H:i:s', strtotime("-{$days} days"));
+        $emptyCutoff = date('Y-m-d H:i:s', strtotime("-{$emptyHours} hours"));
+        $anonCutoff  = date('Y-m-d H:i:s', strtotime("-{$anonDays} days"));
 
-        $qb = new QueryBuilder();$qb->select('id_cart')->from('mc_magixcartpay_cart')->where('date_upd < :date', ['date' => $dateLimit]);$oldCarts = $this->executeAll($qb);
+        $qbTotal = new QueryBuilder();
+        $qbTotal->select('COUNT(id_cart) AS total')->from('mc_magixcartpay_cart');
+        $totalRow = $this->executeRow($qbTotal);
 
-        if (empty($oldCarts)) {
-            return 0;
+        $qbGhost = new QueryBuilder();
+        $qbGhost->select('COUNT(c.id_cart) AS total')
+            ->from('mc_magixcartpay_cart', 'c')
+            ->leftJoin('mc_magixcartpay_cart_item', 'ci', 'c.id_cart = ci.id_cart')
+            ->where('ci.id_item IS NULL AND c.date_upd < :cutoff', ['cutoff' => $emptyCutoff]);
+        $ghostRow = $this->executeRow($qbGhost);
+
+        $qbAnon = new QueryBuilder();
+        $qbAnon->select('COUNT(id_cart) AS total')
+            ->from('mc_magixcartpay_cart')
+            ->where('id_account IS NULL AND date_upd < :cutoff', ['cutoff' => $anonCutoff]);
+        $anonRow = $this->executeRow($qbAnon);
+
+        return [
+            'total'     => (int)($totalRow['total'] ?? 0),
+            'ghost_24h' => (int)($ghostRow['total'] ?? 0),
+            'anon_30d'  => (int)($anonRow['total'] ?? 0)
+        ];
+    }
+
+    /**
+     * Purge sans clause IN() :
+     *  1) Paniers fantômes (vides, inactifs > $emptyHours h)
+     *  2) Paniers anonymes abandonnés (id_account IS NULL, inactifs > $anonDays j)
+     *
+     * @return array{ghost_deleted: int, anon_deleted: int, total_deleted: int}
+     */
+    public function cleanAbandonedCarts(int $emptyHours = 24, int $anonDays = 30, string $mode = 'recommended'): array
+    {
+        $emptyCutoff = date('Y-m-d H:i:s', strtotime("-{$emptyHours} hours"));
+        $anonCutoff  = date('Y-m-d H:i:s', strtotime("-{$anonDays} days"));
+
+        $ghostCount = 0;
+        $anonCount  = 0;
+
+        // 1. Paniers fantômes (0 article et inactifs > $emptyHours heures)
+        if ($mode === 'ghost_only' || $mode === 'recommended') {
+            $qbCountGhost = new QueryBuilder();
+            $qbCountGhost->select('COUNT(c.id_cart) AS total')
+                ->from('mc_magixcartpay_cart', 'c')
+                ->leftJoin('mc_magixcartpay_cart_item', 'ci', 'c.id_cart = ci.id_cart')
+                ->where('ci.id_item IS NULL AND c.date_upd < :cutoff', ['cutoff' => $emptyCutoff]);
+            $ghostCount = (int)(($this->executeRow($qbCountGhost))['total'] ?? 0);
+
+            if ($ghostCount > 0) {
+                $qbDelGhost = new QueryBuilder();
+                $qbDelGhost->delete('mc_magixcartpay_cart')
+                    ->where(
+                        'date_upd < :cutoff AND NOT EXISTS (SELECT 1 FROM mc_magixcartpay_cart_item ci WHERE ci.id_cart = mc_magixcartpay_cart.id_cart)',
+                        ['cutoff' => $emptyCutoff]
+                    );
+                $this->executeDelete($qbDelGhost);
+            }
         }
 
-        $ids = array_column($oldCarts, 'id_cart');
-        $idList = implode(',', array_map('intval',$ids));
+        // 2. Paniers anonymes abandonnés (> $anonDays jours, avec ou sans articles)
+        if ($mode === 'recommended') {
+            $qbCountAnon = new QueryBuilder();
+            $qbCountAnon->select('COUNT(id_cart) AS total')
+                ->from('mc_magixcartpay_cart')
+                ->where('id_account IS NULL AND date_upd < :cutoff', ['cutoff' => $anonCutoff]);
+            $anonCount = (int)(($this->executeRow($qbCountAnon))['total'] ?? 0);
 
-        $qbDelItems = new QueryBuilder();$qbDelItems->delete('mc_magixcartpay_cart_item')->where("id_cart IN ($idList)");
-        $this->executeDelete($qbDelItems);
+            if ($anonCount > 0) {
+                $qbDelAnonItems = new QueryBuilder();
+                $qbDelAnonItems->delete('mc_magixcartpay_cart_item')
+                    ->where(
+                        'id_cart IN (SELECT id_cart FROM mc_magixcartpay_cart WHERE id_account IS NULL AND date_upd < :cutoff)',
+                        ['cutoff' => $anonCutoff]
+                    );
+                $this->executeDelete($qbDelAnonItems);
 
-        $qbDelCarts = new QueryBuilder();$qbDelCarts->delete('mc_magixcartpay_cart')->where("id_cart IN ($idList)");
-        $this->executeDelete($qbDelCarts);
+                $qbDelAnon = new QueryBuilder();
+                $qbDelAnon->delete('mc_magixcartpay_cart')
+                    ->where('id_account IS NULL AND date_upd < :cutoff', ['cutoff' => $anonCutoff]);
+                $this->executeDelete($qbDelAnon);
+            }
+        }
 
-        return count($ids);
+        return [
+            'ghost_deleted' => $ghostCount,
+            'anon_deleted'  => $anonCount,
+            'total_deleted' => $ghostCount + $anonCount
+        ];
     }
+
 
     /**
      * Récupère la liste des plugins actifs qui ciblent Magixcartpay (Addons)
